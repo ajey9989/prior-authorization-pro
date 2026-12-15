@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+backend/tests/
+backend/data/
+backend/reports/
+backend/scripts/
+frontend/node_modules/
+frontend/legacy/
+frontend/dist/
+**/__pycache__/
+.pytest_cache/
+docs/

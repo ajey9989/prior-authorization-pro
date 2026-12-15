@@ -1,0 +1,11 @@
+fastapi>=0.100.0
+uvicorn>=0.22.0
+pydantic-settings>=2.0.0
+python-multipart>=0.0.6
+requests>=2.25.0
+pypdf>=3.0.0
+python-docx>=0.8.11
+sqlalchemy>=2.0.30
+alembic>=1.13
+psycopg[binary]>=3.2
+pgvector>=0.3
