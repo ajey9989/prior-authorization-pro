@@ -40,7 +40,7 @@ HCPCS lookup, attaching an uploaded document to a case, review comments, patient
 2. Finer-grained pipeline stage progress; `urgency` is still a constant placeholder and is not shown as priority.
 3. ICD-10 code search (no endpoint). Codes are format-validated only.
 4. PDF export is browser Print-to-PDF only.
-5. Clinical fact tables other than diagnoses and procedures (medications, vitals, labs, encounters, ...) have no Neon table yet.
+5. Clinical fact tables now exist in Neon (migration 0005); the patient page shows medications, diagnostics and encounters, other fact types are served by the API only.
 6. Fact tables beyond diagnoses/procedures (medications, vitals, labs, encounters) are not in Neon yet.
 
 ## 5. Frontend architecture

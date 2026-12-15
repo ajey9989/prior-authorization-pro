@@ -16,11 +16,11 @@ API runs with them uninstalled. Neon PostgreSQL (18.x, pgvector 0.8) is the only
 ```
 cd backend
 pip install -r requirements.txt
-alembic upgrade head                 # 27 tables, pgvector, roles (migrations 0001-0004)
+alembic upgrade head                 # 40 tables, pgvector, roles (migrations 0001-0005)
 python -m scripts.ingest_cms_data    # one-time: loads the CMS corpus into Neon (about 10 minutes, about 400 MB)
 python -m scripts.seed_demo_data     # optional synthetic demo inputs
 uvicorn app.main:app --port 8010
-pytest                               # 67 tests, real Neon, each in a rolled-back transaction
+pytest                               # 85+ tests, real Neon, each in a rolled-back transaction
 ```
 Frontend: `cd frontend && VITE_API_BASE_URL=http://127.0.0.1:8010 npm run dev`.
 
@@ -64,7 +64,7 @@ workflow is unchanged. A test verifies nothing is written to disk and the PDF by
   already failed (missing seed data, no LLM key, removed mock providers). They need porting to the Neon fixtures.
 
 ## Not done / not verified
-- Fact tables for medications, vitals, labs, surgeries, encounters, allergies etc. (the evidence packet warns `FACT_SOURCES_NOT_MIGRATED`).
+- Clinical fact tables now exist (migration 0005): patient_medications, diagnostic_results, vital_signs, allergies, care_plans, surgeries, functional_status, clinical_assessments, family_history, referrals, encounters, medical_equipment, social_history. Managed via `/api/patients/{id}/facts/{fact_type}`; `seed_demo_data.py` adds 10 synthetic facts. The legacy CSV fact data was not bulk-imported.
 - `policy_records` / `policy_hcpcs` / `policy_requirements` are not populated; the app reads policies from `ref_documents`.
 - The full AI path was NOT exercised: no OpenRouter key was available, so embeddings, requirement extraction and LLM explanation did not run.
 - Cold evaluation is slow (about 24 s the first time for a service/state, about 4 s when cached) because each lookup is a Neon round trip from this machine.

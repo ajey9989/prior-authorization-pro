@@ -68,15 +68,18 @@ def get_patient(patient_id: str):
     with session_scope() as sess:  # one connection / transaction for all lookups
         ov = repo.patient_overview(patient_id, sess)
         conditions = repo.patient_conditions(patient_id, sess) if ov else []
+        from app.db.models import FACT_TABLES
+        facts = {t: repo.patient_clinical_records(patient_id, t, sess) for t in FACT_TABLES} if ov else {}
     if not ov:
         raise HTTPException(status_code=404, detail=f"Patient '{patient_id}' not found.")
     return {
         "patient": ov["patient"],
         "conditions": conditions,
-        "medications": [],          # no Neon table yet (see docs/NEON_MIGRATION.md)
+        "medications": [_clean(x) for x in facts["patient_medications"]],
         "procedures": ov["procedures"],
-        "diagnostic_results": [],   # no Neon table yet
-        "encounters": [],           # no Neon table yet
+        "diagnostic_results": [_clean(x) for x in facts["diagnostic_results"]],
+        "encounters": [_clean(x) for x in facts["encounters"]],
+        "facts": {k: [_clean(x) for x in v] for k, v in facts.items()},
         "authorization_requests": ov["authorization_requests"],
         "documents": ov["documents"],
     }
@@ -89,6 +92,36 @@ def create_patient(body: Dict[str, Any]):
     if repo.get_patient(str(body["patient_id"])):
         raise HTTPException(status_code=409, detail="Patient already exists.")
     return repo.upsert_patient(body)
+
+
+@router.get("/patients/{patient_id}/facts/{fact_type}")
+def list_patient_facts(patient_id: str, fact_type: str):
+    from app.db.models import FACT_TABLES
+    if fact_type not in FACT_TABLES:
+        raise HTTPException(status_code=404, detail=f"Unknown fact type '{fact_type}'. Valid: {sorted(FACT_TABLES)}")
+    if not repo.get_patient(patient_id):
+        raise HTTPException(status_code=404, detail=f"Patient '{patient_id}' not found.")
+    return repo.patient_clinical_records(patient_id, fact_type)
+
+
+@router.post("/patients/{patient_id}/facts/{fact_type}", status_code=201)
+def add_patient_fact(patient_id: str, fact_type: str, body: Dict[str, Any]):
+    try:
+        return repo.add_patient_fact(patient_id, fact_type, body)
+    except repo.NotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.delete("/patients/{patient_id}/facts/{fact_type}/{fact_id}", status_code=204)
+def delete_patient_fact(patient_id: str, fact_type: str, fact_id: str):
+    try:
+        ok = repo.delete_patient_fact(patient_id, fact_type, fact_id)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if not ok:
+        raise HTTPException(status_code=404, detail="Fact not found.")
 
 
 @router.put("/patients/{patient_id}")

@@ -58,7 +58,7 @@ class PriorAuthorizationIntakeService:
         prov_doc = repo.get_provider(provider_id) if provider_id else None
         
         if not state_code and prov_doc:
-            facility = prov_doc.get("facility_name", "")
+            facility = prov_doc.get("facility_name") or ""
             # Heuristics: extract 2-letter state abbreviation if present or check full name
             if "colorado" in facility.lower() or " CO" in facility:
                 state_code = "CO"
@@ -78,7 +78,7 @@ class PriorAuthorizationIntakeService:
         unavailable_fact_types: List[str] = []
         # Helper to query Neon and attach provenance
         def fetch_clinical_records(coll_name: str, fact_type: str, code_field: str) -> List[Dict[str, Any]]:
-            if coll_name not in repo.NEON_FACT_TABLES:
+            if coll_name not in repo.NEON_FACT_TABLES:  # unknown source: flagged, never silently dropped
                 if coll_name not in unavailable_fact_types:
                     unavailable_fact_types.append(coll_name)
                 return []

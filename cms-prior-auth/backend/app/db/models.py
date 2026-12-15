@@ -446,3 +446,42 @@ class NotificationRead(Base):
     reviewer_id: Mapped[str] = mapped_column(String(80), primary_key=True)
     read_up_to: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+# ---------------------------------------------------------------- patient clinical facts
+# (table name, label column = the field the evidence builder reads, fact type)
+FACT_TABLES = {
+    "patient_medications": ("medication_name", "medication"),
+    "diagnostic_results": ("test_name", "lab_result"),
+    "vital_signs": ("vital_type", "vital_sign"),
+    "allergies": ("allergen_name", "allergy"),
+    "care_plans": ("current_treatment_plan", "care_plan"),
+    "surgeries": ("surgery_type", "surgery"),
+    "functional_status": ("physical_functional_status", "functional_status"),
+    "clinical_assessments": ("assessment_type", "clinical_assessment"),
+    "family_history": ("condition", "family_history"),
+    "referrals": ("specialty_required", "referral"),
+    "encounters": ("encounter_type", "encounter"),
+    "medical_equipment": ("equipment_type", "medical_equipment"),
+    "social_history": ("smoking_status", "social_history"),
+}
+
+
+def _fact_model(table: str, fact_type: str) -> type:
+    attrs = {
+        "__tablename__": table,
+        "__table_args__": (Index(f"ix_{table}_patient_date", "patient_id", "event_date"),),
+        "id": mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4),
+        "patient_id": mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), nullable=False, index=True),
+        "label": mapped_column(Text, nullable=False),            # main value (e.g. medication name, test name)
+        "event_date": mapped_column(Date),                        # when the fact applies / was recorded
+        "details": mapped_column(JSONB, default=dict, nullable=False),  # remaining structured fields of the record
+        "source": mapped_column(String(40), default="manual", nullable=False),
+        "created_at": mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False),
+        "updated_at": mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False),
+        "__annotations__": {},
+    }
+    return type("Fact_" + table, (Base,), attrs)
+
+
+FACT_MODELS = {t: _fact_model(t, ft) for t, (_lbl, ft) in FACT_TABLES.items()}

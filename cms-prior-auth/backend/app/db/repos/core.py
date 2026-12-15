@@ -659,12 +659,61 @@ def analytics_counts(session: Optional[Session] = None) -> Dict[str, Any]:
         return {"total_requests": total, "distribution": dist, "awaiting": total - len(latest)}
 
 
-# ------------------------------------------------------------------ patient clinical facts used to build evidence packets
-NEON_FACT_TABLES = {"patient_conditions", "patient_procedures"}
+# ------------------------------------------------------------------ patient clinical facts
+NEON_FACT_TABLES = {"patient_conditions", "patient_procedures"} | set(m.FACT_TABLES)
+
+
+def _fact_to_dict(table: str, patient_key: str, row: Any) -> Dict[str, Any]:
+    label_field = m.FACT_TABLES[table][0]
+    d = dict(row.details or {})
+    d.update({"_id": str(row.id), "patient_id": patient_key, label_field: row.label})
+    if row.event_date and "date" not in d:
+        d["date"] = row.event_date.isoformat()
+    return d
+
+
+def add_patient_fact(patient_key: str, table: str, record: Dict[str, Any], source: str = "manual", session: Optional[Session] = None) -> Dict[str, Any]:
+    """Stores one clinical fact. ``record`` uses the legacy field names (e.g. medication_name, test_name)."""
+    if table not in m.FACT_TABLES:
+        raise ValueError(f"Unknown fact type '{table}'.")
+    label_field = m.FACT_TABLES[table][0]
+    label = str(record.get(label_field) or "").strip()
+    if not label:
+        raise ValueError(f"'{label_field}' is required.")
+    with _scope(session) as s:
+        p = s.scalar(select(m.Patient).where(m.Patient.patient_key == patient_key))
+        if not p:
+            raise NotFound(f"Patient '{patient_key}' not found.")
+        ev = None
+        for k in ("date", "recorded_date", "start_date", "performed_date", "onset_date", "encounter_date", "supplied_date"):
+            ev = ev or _date(record.get(k))
+        row = m.FACT_MODELS[table](patient_id=p.id, label=label, event_date=ev, source=source,
+                                   details=jsonable({k: v for k, v in record.items() if k != label_field and k not in ("patient_id", "_id")}))
+        s.add(row)
+        s.flush()
+        return _fact_to_dict(table, patient_key, row)
+
+
+def delete_patient_fact(patient_key: str, table: str, fact_id: str, session: Optional[Session] = None) -> bool:
+    if table not in m.FACT_TABLES:
+        raise ValueError(f"Unknown fact type '{table}'.")
+    with _scope(session) as s:
+        p = s.scalar(select(m.Patient).where(m.Patient.patient_key == patient_key))
+        if not p:
+            return False
+        try:
+            fid = uuid.UUID(fact_id)
+        except ValueError:
+            return False
+        row = s.scalar(select(m.FACT_MODELS[table]).where(m.FACT_MODELS[table].id == fid, m.FACT_MODELS[table].patient_id == p.id))
+        if not row:
+            return False
+        s.delete(row)
+        return True
 
 
 def patient_clinical_records(patient_key: str, collection: str, session: Optional[Session] = None) -> List[Dict[str, Any]]:
-    """Facts available in Neon for a patient. Only diagnoses and procedures have tables so far."""
+    """Facts for a patient in the legacy record shape used by the evidence builder."""
     with _scope(session) as s:
         p = s.scalar(select(m.Patient).where(m.Patient.patient_key == patient_key))
         if not p:
@@ -677,9 +726,21 @@ def patient_clinical_records(patient_key: str, collection: str, session: Optiona
             rows = s.scalars(select(m.Procedure).where(m.Procedure.patient_id == p.id)).all()
             return [{"_id": str(r.id), "patient_id": patient_key, "procedure_code": r.code, "procedure_name": r.description,
                      "performed_date": r.performed_date.isoformat() if r.performed_date else None} for r in rows]
+        if collection in m.FACT_MODELS:
+            model = m.FACT_MODELS[collection]
+            return [_fact_to_dict(collection, patient_key, r) for r in s.scalars(select(model).where(model.patient_id == p.id).order_by(model.event_date, model.created_at))]
         return []
 
 
+def add_procedure(patient_key: str, description: str, code: Optional[str] = None, performed: Any = None, session: Optional[Session] = None) -> None:
+    with _scope(session) as s:
+        p = s.scalar(select(m.Patient).where(m.Patient.patient_key == patient_key))
+        if not p:
+            raise NotFound(patient_key)
+        s.add(m.Procedure(patient_id=p.id, code=code, description=description, performed_date=_date(performed)))
+
+
+# ------------------------------------------------------------------ analytics & patient overview
 def analytics_inputs(session: Optional[Session] = None) -> Dict[str, Any]:
     """Raw material for /api/analytics/summary, in the legacy dict shapes."""
     with _scope(session) as s:
