@@ -33,7 +33,7 @@ graph TD
 ## 3. Technology Stack
 * **Frontend**: React, TypeScript, Vite, Vanilla CSS.
 * **Backend**: FastAPI, Python, Pydantic, Pytest.
-* **Database**: MongoDB Atlas (with Vector Search index).
+* **Database**: Neon PostgreSQL (SQLAlchemy 2.0 + Alembic, pgvector for policy retrieval). See `docs/NEON_MIGRATION.md`.
 * **LLM Provider**: OpenRouter API provider abstraction (mocking failover supported).
 
 ---
@@ -43,7 +43,7 @@ graph TD
 ### Prerequisite Environment Variables (`backend/.env`)
 Create a file at `backend/.env` with the following variables:
 ```bash
-MONGODB_URI="mongodb+srv://..."
+NEON_DATABASE_URL="postgresql://user:password@ep-xxxx-pooler.region.aws.neon.tech/neondb?sslmode=require"
 OPENROUTER_API_KEY="sk-or-v1-..."
 EMBEDDING_API_KEY="sk-or-v1-..."
 LLM_PROVIDER="mock" # Set to 'openrouter' for live LLM completions
@@ -55,9 +55,11 @@ LLM_MODEL="meta-llama/llama-3-8b-instruct:free"
    ```bash
    cd backend
    ```
-2. Install dependencies:
+2. Install dependencies, create the schema and load the CMS corpus:
    ```bash
    pip install -r requirements.txt
+   alembic upgrade head
+   python -m scripts.ingest_cms_data
    ```
 3. Run the FastAPI development server:
    ```bash

@@ -5,6 +5,12 @@ import docx
 from abc import ABC, abstractmethod
 from typing import Dict, Any, List, Optional
 
+def _stream(src):
+    """Accepts in-memory bytes (preferred: files are never written to disk) or a filesystem path."""
+    import io as _io
+    return _io.BytesIO(bytes(src)) if isinstance(src, (bytes, bytearray)) else src
+
+
 class ClinicalTextCleaner:
     @staticmethod
     def clean(text: str) -> str:
@@ -49,7 +55,7 @@ class PdfClinicalDocumentParser(ClinicalDocumentParser):
         ocr_used = False
         
         try:
-            reader = pypdf.PdfReader(file_path)
+            reader = pypdf.PdfReader(_stream(file_path))
             page_count = len(reader.pages)
             
             total_chars = 0
@@ -98,7 +104,7 @@ class DocxClinicalDocumentParser(ClinicalDocumentParser):
         warnings = []
         
         try:
-            doc = docx.Document(file_path)
+            doc = docx.Document(_stream(file_path))
             
             # Extract paragraphs
             paras = [p.text for p in doc.paragraphs if p.text.strip()]
@@ -151,12 +157,11 @@ class TextClinicalDocumentParser(ClinicalDocumentParser):
     def parse(self, file_path: str, document_id: str) -> Dict[str, Any]:
         try:
             # Safe reading with utf-8, fallback to latin-1
+            raw = file_path if isinstance(file_path, (bytes, bytearray)) else open(file_path, "rb").read()
             try:
-                with open(file_path, "r", encoding="utf-8") as f:
-                    content = f.read()
+                content = bytes(raw).decode("utf-8")
             except UnicodeDecodeError:
-                with open(file_path, "r", encoding="latin-1") as f:
-                    content = f.read()
+                content = bytes(raw).decode("latin-1")
                     
             cleaned = ClinicalTextCleaner.clean(content)
             

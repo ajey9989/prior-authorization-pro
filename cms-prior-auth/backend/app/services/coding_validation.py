@@ -1,6 +1,6 @@
 import re
 from typing import List, Dict, Any, Optional
-from app.db.connection import db_connection
+from app.db.ref import get_ref_db
 from app.models.evaluation import CodingValidation
 
 US_STATES_FULL = {
@@ -25,7 +25,7 @@ class CodingValidationService:
         article_id: Optional[str]
     ) -> CodingValidation:
         """Validates ICD-10 CM diagnosis code presence in Article covered/noncovered listings."""
-        db = db_connection.get_db()
+        db = get_ref_db()
         diag_clean = "".join(diagnosis_code.upper().split("."))
         
         if not article_id:
@@ -87,7 +87,7 @@ class CodingValidationService:
         article_id: Optional[str]
     ) -> List[CodingValidation]:
         """Validates CPT/HCPCS code mappings against candidate LCD/Article rules."""
-        db = db_connection.get_db()
+        db = get_ref_db()
         validations = []
         
         # 1. Existence check (HCPCS_EXISTS)
@@ -196,7 +196,7 @@ class CodingValidationService:
         article_id: Optional[str]
     ) -> CodingValidation:
         """Validates provided modifiers against Article rules."""
-        db = db_connection.get_db()
+        db = get_ref_db()
         
         if not article_id:
             return CodingValidation(
@@ -272,7 +272,7 @@ class CodingValidationService:
         article_id: Optional[str]
     ) -> CodingValidation:
         """Validates bill type code against Article rules."""
-        db = db_connection.get_db()
+        db = get_ref_db()
         
         if not bill_type:
             return CodingValidation(
@@ -323,7 +323,7 @@ class CodingValidationService:
         article_id: Optional[str]
     ) -> CodingValidation:
         """Validates revenue code against Article rules."""
-        db = db_connection.get_db()
+        db = get_ref_db()
         
         if not revenue_code:
             return CodingValidation(
@@ -374,7 +374,7 @@ class CodingValidationService:
         lcd_id: str
     ) -> CodingValidation:
         """Validates LCD geographic applicability against resolved state code."""
-        db = db_connection.get_db()
+        db = get_ref_db()
         
         lcd_numeric = "".join(c for c in lcd_id if c.isdigit())
         state_name = US_STATES_FULL.get(state_code.upper().strip(), "")

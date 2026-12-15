@@ -18,7 +18,7 @@ class PatientPriorAuthRequest(BaseModel):
 class EvidenceProvenance(BaseModel):
     fact_type: str = Field(..., description="Type of clinical/administrative fact.")
     value: str = Field(..., description="The value of the fact.")
-    source_collection: str = Field(..., description="MongoDB collection name or origin.")
+    source_collection: str = Field(..., description="Source table/collection name or origin.")
     source_record_id: str = Field(..., description="Primary key or index of the source record.")
     source_field: str = Field(..., description="The specific field name within the source record.")
     document_id: Optional[str] = Field(None, description="Source document key.")

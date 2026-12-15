@@ -1,8 +1,8 @@
 from typing import Dict, Any, List, Optional
 from datetime import datetime
-from bson import ObjectId
-from app.db.connection import db_connection  # still used for CMS reference data + documents (MongoDB)
+from app.db.ref import get_ref_db
 from app.db.repos import core as repo
+from app.db.repos import documents as docrepo
 from app.models.patient import ClinicalEvidencePacket, EvidenceProvenance, PatientPriorAuthRequest
 from app.models.policy import PolicyRoutingRequest
 from app.services.policy_routing import PolicyRoutingService
@@ -27,7 +27,7 @@ class PriorAuthorizationIntakeService:
         override_date: Optional[str] = None
     ) -> Dict[str, Any]:
         """Compiles structured and unstructured clinical facts into a ClinicalEvidencePacket with audit provenance."""
-        db = db_connection.get_db()
+        db = get_ref_db()
         
         # 1. Fetch Auth Request
         req_doc = repo.get_request(request_id)
@@ -152,10 +152,7 @@ class PriorAuthorizationIntakeService:
                 ))
                 
         # 5.5 Fetch Confirmed Documents and Merge facts using DocumentEvidenceMapper
-        confirmed_docs = list(db["patient_documents"].find({
-            "authorization_id": request_id,
-            "upload_status": "CONFIRMED"
-        }))
+        confirmed_docs = docrepo.confirmed_documents_for(request_id)
         
         # Prepare packet dictionary for mapping
         packet_dict = {
@@ -172,7 +169,7 @@ class PriorAuthorizationIntakeService:
         
         for doc_meta in confirmed_docs:
             doc_id = doc_meta["document_id"]
-            ext = db["document_extractions"].find_one({"document_id": doc_id})
+            ext = docrepo.get_extraction(doc_id)
             if not ext:
                 continue
                 
@@ -302,7 +299,7 @@ class PriorAuthorizationIntakeService:
         override_date: Optional[str] = None
     ) -> Dict[str, Any]:
         """Runs the combined Prior Auth Intake workflow: compiles evidence, routes, and retrieves policies."""
-        db = db_connection.get_db()
+        db = get_ref_db()
         warnings = []
         
         # 1. Compile ClinicalEvidencePacket

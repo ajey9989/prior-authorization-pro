@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.core.auth import auth_enabled
-from app.db.connection import db_connection  # HCPCS lookup reads the CMS corpus (MongoDB)
+from app.db.ref import get_ref_db
 from app.db.repos import core as repo
 from app.services.audit import AuditLogService
 
@@ -91,7 +91,7 @@ def mark_read(reviewer_id: str = Query(...), up_to: str = Query(..., description
 @router.get("/codes/hcpcs")
 def lookup_hcpcs(q: str = Query("", max_length=10), limit: int = Query(15, ge=1, le=50)):
     """HCPCS/CPT codes that appear in ingested CMS LCD/NCD/article coding tables (not an official code set)."""
-    db = db_connection.get_db()
+    db = get_ref_db()
     prefix = re.escape(q.strip().upper())
     codes: Dict[str, int] = {}
     for coll in ("lcd_hcpcs", "article_hcpcs", "ncd_hcpcs"):

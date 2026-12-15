@@ -185,6 +185,17 @@ class PriorAuthorizationDecisionService:
             decision_certainty = "HIGH"
             reason_codes.append("PA_MANDATORY_CRITERION_UNCLEAR")
             
+        # Rule 5b: Policy requirements could not be evaluated (none extracted, or semantic retrieval unavailable).
+        # "All mandatory criteria met" would be vacuously true, so an unavailable evaluation must never become an approval.
+        elif not req_evals or any("SEMANTIC_SEARCH_UNAVAILABLE" in w or "POLICY_CHUNKS_NOT_INDEXED" in w for w in warnings):
+            recommended_disposition = "NURSE_REVIEW"
+            decision_certainty = "LOW"
+            reason_codes.append("PA_REQUIREMENTS_NOT_EVALUATED")
+            missing_info_requests.append(MissingInformationRequest(
+                request_type="CLINICAL_DOCUMENTATION",
+                description="Policy requirements could not be evaluated automatically (semantic policy retrieval unavailable or no requirements extracted). A clinical reviewer must assess the policy criteria.",
+                priority="REQUIRED"))
+
         # Rule 6: All Mandatory requirements MET
         else:
             recommended_disposition = "APPROVE"

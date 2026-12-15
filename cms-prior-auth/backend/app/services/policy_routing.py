@@ -1,7 +1,7 @@
 import re
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
-from app.db.connection import db_connection
+from app.db.ref import get_ref_db
 from app.core.normalize import (
     normalize_hcpcs_code,
     normalize_icd10_code,
@@ -32,7 +32,7 @@ US_STATES = {
 class PolicyRoutingService:
     @staticmethod
     def route_policy(request: PolicyRoutingRequest) -> PolicyRoutingResponse:
-        db = db_connection.get_db()
+        db = get_ref_db()
         trace: List[RoutingTraceStep] = []
         warnings: List[str] = []
         unresolved_references: List[UnresolvedReference] = []
@@ -247,7 +247,7 @@ class PolicyRoutingService:
                     referenced_id=ncd_id,
                     relationship_source=rel.get("relationship_source", "Unknown mapping"),
                     source_file=rel.get("source_file"),
-                    reason="NCD master record missing from MongoDB ncds collection."
+                    reason="NCD master record missing from the ncds reference collection."
                 ))
                 
         add_trace("RESOLVE_NCDS", candidate_ncd_ids, {"resolved": [n["ncd_id"] for n in resolved_ncds], "unresolved": [u.referenced_id for u in unresolved_references if u.reason.startswith("NCD")]})
@@ -353,7 +353,7 @@ class PolicyRoutingService:
                     referenced_id=lcd_id,
                     relationship_source=f"HCPCS lookup: {norm_hcpcs}",
                     source_file="CMS_LCD_HCPCS_All_LCDs (1).csv",
-                    reason="LCD master record missing from MongoDB lcds collection."
+                    reason="LCD master record missing from the lcds reference collection."
                 ))
                 
         add_trace("FILTER_LCDS", candidate_lcd_ids, {"resolved": [l["lcd_id"] for l in resolved_lcds], "applicable": [l["lcd_id"] for l in applicable_lcds], "warnings": lcd_warnings})
@@ -426,7 +426,7 @@ class PolicyRoutingService:
                         referenced_version=art_ver,
                         relationship_source=f"LCD L{rel_lcd_id} V{rel_lcd_version} mapping",
                         source_file="lcd_article_relationship.csv",
-                        reason="Article master record missing from MongoDB articles collection."
+                        reason="Article master record missing from the articles reference collection."
                     ))
                     
         add_trace("RESOLVE_ARTICLES", [l["lcd_id"] for l in applicable_lcds], {"articles": [a["article_id"] for a in related_articles], "unresolved": [u.referenced_id for u in unresolved_references if u.reason.startswith("Article")]})

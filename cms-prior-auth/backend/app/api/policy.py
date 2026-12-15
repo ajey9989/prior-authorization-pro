@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional
-from app.db.connection import db_connection
+from app.db.ref import get_ref_db
 from app.models.policy import PolicyRoutingRequest, PolicyRoutingResponse
 from app.services.policy_routing import PolicyRoutingService
 from app.core.normalize import (
@@ -23,7 +23,7 @@ def route_policy(request: PolicyRoutingRequest):
 @router.get("/ncd/{id}")
 def get_ncd(id: str, version: Optional[str] = Query(None, description="Optional document version")):
     """Retrieve National Coverage Determination (NCD) details by NCD ID."""
-    db = db_connection.get_db()
+    db = get_ref_db()
     norm_id = normalize_ncd_id(id)
     
     query = {"ncd_id.canonical_value": norm_id}
@@ -41,7 +41,7 @@ def get_ncd(id: str, version: Optional[str] = Query(None, description="Optional 
 @router.get("/lcd/{id}")
 def get_lcd(id: str, version: Optional[str] = Query(None, description="Optional document version")):
     """Retrieve Local Coverage Determination (LCD) details by LCD ID."""
-    db = db_connection.get_db()
+    db = get_ref_db()
     norm_id = normalize_lcd_id_numeric(id)
     
     query = {"lcd_id.canonical_value": norm_id}
@@ -59,7 +59,7 @@ def get_lcd(id: str, version: Optional[str] = Query(None, description="Optional 
 @router.get("/article/{id}")
 def get_article(id: str, version: Optional[str] = Query(None, description="Optional document version")):
     """Retrieve Billing and Coding Article details by Article ID."""
-    db = db_connection.get_db()
+    db = get_ref_db()
     norm_id = normalize_article_id_numeric(id)
     
     query = {"article_id.canonical_value": norm_id}

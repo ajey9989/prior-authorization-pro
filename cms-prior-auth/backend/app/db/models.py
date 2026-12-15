@@ -180,6 +180,11 @@ class PatientDocument(Base, TimestampMixin):
     content_sha256: Mapped[Optional[str]] = mapped_column(String(64))  # fingerprint for de-duplication; not the content
     upload_status: Mapped[str] = mapped_column(String(30), default="UPLOADED", nullable=False)
     source_type: Mapped[str] = mapped_column(String(40), default="UPLOADED_DOCUMENT", nullable=False)
+    extraction_status: Mapped[str] = mapped_column(String(20), default="PENDING", nullable=False)
+    warnings: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    # Text parsed in memory at upload time (extracted clinical text only; the file itself is discarded).
+    parsed_pages: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    parser: Mapped[Optional[str]] = mapped_column(String(30))
     __table_args__ = (CheckConstraint("file_type IN ('pdf','docx','txt')", name="ck_docs_type"),)
 
 

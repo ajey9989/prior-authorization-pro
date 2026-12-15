@@ -2,7 +2,7 @@ import json
 import hashlib
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
-from app.db.connection import db_connection
+from app.db.ref import get_ref_db
 from app.models.evaluation import PolicyRequirement
 from app.services.llm import get_llm_provider
 
@@ -14,7 +14,7 @@ class PolicyRequirementExtractor:
         policy_roles: Dict[str, str]
     ) -> List[PolicyRequirement]:
         """Extracts and deduplicates requirements from RAG policy text chunks."""
-        db = db_connection.get_db()
+        db = get_ref_db()
         llm = get_llm_provider()
         
         extracted_list: List[PolicyRequirement] = []

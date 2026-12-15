@@ -1,6 +1,5 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.db.connection import db_connection
 from app.api.policy import router as policy_router
 from app.api.policy_rag import router as policy_rag_router
 from app.api.prior_auth import router as prior_auth_router
@@ -61,11 +60,15 @@ def health_check():
 
 @app.get("/health/db")
 def db_health_check():
-    """Neon PostgreSQL is primary. MongoDB is reported separately while the CMS corpus still lives there."""
+    """Neon PostgreSQL health (primary and only database) plus CMS reference corpus size."""
     from app.db import pg
     out = pg.check_health()
-    mongo = db_connection.check_health()
-    out["mongodb_cms_corpus"] = {"status": mongo.get("status"), "database": mongo.get("database")}
+    if out.get("status") == "healthy":
+        try:
+            from app.db.ref import get_ref_db
+            out["cms_reference_collections"] = len(get_ref_db().list_collection_names())
+        except Exception:
+            out["cms_reference_collections"] = None
     return out
 
 

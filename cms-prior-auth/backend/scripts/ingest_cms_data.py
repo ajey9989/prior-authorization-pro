@@ -5,14 +5,12 @@ import json
 import uuid
 import pandas as pd
 from datetime import datetime
-from pymongo import UpdateOne
-from pymongo.errors import BulkWriteError
 
 # Ensure backend folder is in PYTHONPATH
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.core.config import settings
-from app.db.connection import db_connection
+from app.db.ref import get_ref_db
 from app.core.normalize import (
     normalize_ncd_id,
     normalize_lcd_id,
@@ -80,8 +78,8 @@ def save_normalized_json(collection_name, data):
     print(f"Saved {len(data)} normalized records to {out_path}")
 
 def run_ingestion(full_rebuild=False):
-    db = db_connection.get_db()
-    print(f"Verified connection to: {db.name}")
+    db = get_ref_db()
+    print(f"Writing CMS reference corpus to: {db.name}")
     
     # Store run start
     ingestion_runs_col = db["ingestion_runs"]
@@ -689,7 +687,7 @@ def run_ingestion(full_rebuild=False):
     }
     
     # Perform upserts
-    print("Starting Idempotent bulk uploading to MongoDB...")
+    print("Starting idempotent bulk upload to Neon PostgreSQL...")
     for col_name, (docs, unique_fields) in collection_data.items():
         if not docs:
             print(f"Skipping empty collection: {col_name}")
@@ -722,43 +720,9 @@ def run_ingestion(full_rebuild=False):
                     seen.add(key)
                     unique_docs.append(doc)
             
-            # Build bulk upsert operations
-            inserted_count = 0
-            matched_count = 0
-            modified_count = 0
-            upserted_count = 0
-            rejected_count = 0
-            
-            if unique_docs:
-                operations = []
-                for doc in unique_docs:
-                    filter_query = {}
-                    for field in unique_fields:
-                        parts = field.split('.')
-                        val = doc
-                        for part in parts:
-                            if isinstance(val, dict):
-                                val = val.get(part)
-                            else:
-                                val = None
-                        filter_query[field] = val
-                    operations.append(UpdateOne(filter_query, {"$set": doc}, upsert=True))
-                
-                try:
-                    res = col.bulk_write(operations, ordered=False)
-                    inserted_count = res.inserted_count
-                    upserted_count = res.upserted_count
-                    modified_count = res.modified_count
-                    matched_count = res.matched_count
-                except BulkWriteError as bwe:
-                    res_details = bwe.details
-                    inserted_count = res_details.get('nInserted', 0)
-                    upserted_count = len(res_details.get('upserted', []))
-                    modified_count = res_details.get('nModified', 0)
-                    matched_count = res_details.get('nMatched', 0)
-                    rejected_count = len(res_details.get('writeErrors', []))
-                    print(f"BulkWriteError encountered in '{col_name}': {bwe.message}. Captured partial metrics.")
-            
+            upserted_count = col.bulk_upsert(unique_docs, unique_fields) if unique_docs else 0
+            inserted_count = modified_count = matched_count = rejected_count = 0
+
             print(f"Collection '{col_name}': upserted {upserted_count}, modified {modified_count}, matched {matched_count}, inserted {inserted_count}, rejected {rejected_count} (removed {len(docs) - len(unique_docs)} duplicate inputs).")
             counts[col_name] = col.count_documents({})
             
@@ -974,7 +938,7 @@ def write_relationship_validation_report_md(rates, counts):
     md_content.append("3. **Expected Absences vs Broken References**: Expected absences represent logical cases where no relationship mapping is defined (e.g. an Article has no billing modifier rules). Broken references represent mappings that point to missing master entity keys.")
     
     report_path = os.path.join(reports_dir, "relationship_validation_report.md")
-    with open(report_path, "w") as f:
+    with open(report_path, "w", encoding="utf-8") as f:
         f.write("\n".join(md_content))
     print(f"Generated validation match report: {report_path}")
 
@@ -992,7 +956,7 @@ HEADERLESS_MAPPINGS = {
 
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="Ingest CMS datasets into MongoDB.")
+    parser = argparse.ArgumentParser(description="Ingest CMS datasets into Neon PostgreSQL (ref_documents).")
     parser.add_argument("--full-rebuild", action="store_true", help="Clean collections before writing.")
     args = parser.parse_args()
     

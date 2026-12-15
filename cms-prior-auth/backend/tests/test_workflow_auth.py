@@ -1,13 +1,11 @@
-"""Auth, assignment, notification read-state (Neon, rolled back) and HCPCS lookup (mongomock) tests."""
+"""Auth, assignment, notification read-state (Neon, rolled back) and HCPCS lookup (Neon reference table) tests."""
 import json
 
-import mongomock
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core import auth
 from app.core.config import settings
-from app.db.connection import db_connection
 from app.db import models as m
 from app.db import pg
 from app.db.repos import core as repo
@@ -15,13 +13,6 @@ from app.main import app
 
 client = TestClient(app)
 
-
-@pytest.fixture
-def mdb(monkeypatch):
-    database = mongomock.MongoClient()["wf_test"]
-    monkeypatch.setattr(db_connection, "db", database)
-    monkeypatch.setattr(db_connection, "client", object())
-    return database
 
 
 @pytest.fixture
@@ -119,8 +110,8 @@ def test_notification_read_state_is_persistent_and_monotonic(case):
     assert client.get("/api/notifications/read-state", params={"reviewer_id": "r2"}).json()["read_up_to"] == ""
 
 
-def test_hcpcs_lookup(mdb):
-    mdb["lcd_hcpcs"].insert_many([{"hcpcs_code": {"canonical_value": "E0601"}}, {"hcpcs_code": {"canonical_value": "E0601"}}, {"hcpcs_code": {"canonical_value": "97110"}}])
+def test_hcpcs_lookup(ref):
+    ref["lcd_hcpcs"].insert_many([{"hcpcs_code": {"canonical_value": "E0601"}}, {"hcpcs_code": {"canonical_value": "E0601"}}, {"hcpcs_code": {"canonical_value": "97110"}}])
     r = client.get("/api/codes/hcpcs", params={"q": "e06"}).json()
     assert r == [{"code": "E0601", "policy_references": 2}]
     assert client.get("/api/codes/hcpcs", params={"q": ".*"}).json() == []

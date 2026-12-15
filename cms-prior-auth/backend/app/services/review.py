@@ -12,22 +12,24 @@ class PriorAuthorizationReviewCaseService:
     @classmethod
     def get_case(cls, authorization_id: str) -> Optional[Dict[str, Any]]:
         """Packages the complete PriorAuthorizationReviewCase context from Neon."""
-        req = repo.get_request(authorization_id)
-        if not req:
-            return None
-        pat_id = req.get("patient_id")
-        pat = repo.get_patient(pat_id) or {}
-        cep = repo.latest_evidence_packet(authorization_id) or {}
-        route = repo.latest_ai_analysis(authorization_id, "ROUTE")
-        routing = (route or {}).get("output", {}).get("routing", {}) if route else {}
-        retrieved_sections = (route or {}).get("output", {}).get("retrieved_sections", []) if route else []
-        eval_bundle = repo.latest_evaluation(authorization_id)
-        dec_support = repo.latest_decision(authorization_id)
-        dec_explanation = None
-        if dec_support:
-            dec_explanation = DecisionExplanationService.get_explanation(dec_support["decision_id"])
-            if not dec_explanation:
-                dec_explanation = DecisionExplanationService.generate_explanation(dec_support, eval_bundle or {})
+        from app.db.pg import session_scope
+        with session_scope() as sess:  # one connection for every lookup (each Neon round trip is ~100 ms)
+            req = repo.get_request(authorization_id, sess)
+            if not req:
+                return None
+            pat_id = req.get("patient_id")
+            pat = repo.get_patient(pat_id, sess) or {}
+            cep = repo.latest_evidence_packet(authorization_id, sess) or {}
+            route = repo.latest_ai_analysis(authorization_id, "ROUTE", sess)
+            routing = (route or {}).get("output", {}).get("routing", {}) if route else {}
+            retrieved_sections = (route or {}).get("output", {}).get("retrieved_sections", []) if route else []
+            eval_bundle = repo.latest_evaluation(authorization_id, sess)
+            dec_support = repo.latest_decision(authorization_id, sess)
+            dec_explanation = repo.get_explanation(dec_support["decision_id"], sess) if dec_support else None
+            history = repo.review_history(authorization_id, sess)
+            audit = repo.audit_events(authorization_id, sess)
+        if dec_support and not dec_explanation:
+            dec_explanation = DecisionExplanationService.generate_explanation(dec_support, eval_bundle or {})
         case_data = PriorAuthorizationReviewCase(
             authorization_id=authorization_id,
             patient_summary={
@@ -46,8 +48,8 @@ class PriorAuthorizationReviewCaseService:
             evaluation_bundle=eval_bundle,
             decision_support_result=dec_support,
             decision_explanation=dec_explanation,
-            review_history=repo.review_history(authorization_id),
-            audit_events=repo.audit_events(authorization_id),
+            review_history=history,
+            audit_events=audit,
         )
         return case_data.model_dump()
 

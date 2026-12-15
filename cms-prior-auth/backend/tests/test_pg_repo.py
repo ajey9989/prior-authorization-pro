@@ -59,7 +59,7 @@ def test_connectivity_and_extensions(s):
 def test_migrated_schema_has_no_binary_columns(s):
     n = s.execute(text("select count(*) from information_schema.columns where table_schema='public' and data_type in ('bytea','oid')")).scalar()
     assert n == 0
-    assert s.execute(text("select version_num from alembic_version")).scalar() == "0002"
+    assert s.execute(text("select version_num from alembic_version")).scalar() == "0004"
 
 
 def test_patient_create_retrieve_update(s):

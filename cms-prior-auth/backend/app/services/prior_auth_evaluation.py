@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
-from app.db.connection import db_connection  # CMS reference corpus (still MongoDB)
+from app.db.ref import get_ref_db
 from app.db.repos import core as repo
 from app.models.evaluation import PolicyRequirement, PatientEvidence, RequirementEvaluation, CodingValidation, EvaluationBundle
 from app.services.prior_auth_intake import PriorAuthorizationIntakeService
@@ -18,7 +18,7 @@ class PriorAuthorizationEvaluationService:
         override_date: Optional[str] = None
     ) -> Dict[str, Any]:
         """Orchestrates structured intake, routing, retrieval, requirement extraction, matching, and validations."""
-        db = db_connection.get_db()
+        db = get_ref_db()
         
         # 1. Fetch raw intake/routing/retrieval response
         intake_res = PriorAuthorizationIntakeService.execute_route_and_retrieve(

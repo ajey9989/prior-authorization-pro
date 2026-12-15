@@ -4,7 +4,7 @@ The connection string comes only from NEON_DATABASE_URL (see app/core/config.py)
 It is never logged, never returned by an endpoint and never sent to the frontend.
 
 Neon notes:
-* The pooled (-pooler) host sits behind PgBouncer in transaction mode, so we use a small
+* The pooled (-pooler) host sits behind PgBouncer in transaction mode (so prepared statements are disabled), so we use a small
   client-side pool, ``pool_pre_ping`` (compute may have auto-suspended) and recycle
   connections before Neon's idle timeout.
 * TLS is required. If the URL carries no sslmode we add sslmode=require.
@@ -55,7 +55,11 @@ def get_engine() -> Engine:
             max_overflow=settings.db_max_overflow,
             pool_pre_ping=True,
             pool_recycle=settings.db_pool_recycle_seconds,
-            connect_args={"connect_timeout": 15},
+            connect_args={
+                "connect_timeout": 15,
+                "prepare_threshold": None,  # no server-side prepared statements: required behind Neon's PgBouncer pooler
+                "keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 5,
+            },
         )
         _SessionFactory = sessionmaker(bind=_engine, expire_on_commit=False, future=True)
     return _engine

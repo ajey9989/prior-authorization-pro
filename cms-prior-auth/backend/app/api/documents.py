@@ -1,12 +1,17 @@
+"""Clinical document intake.
+
+Uploaded files are validated and parsed IN MEMORY, then discarded. Neon stores only document metadata, the extracted
+clinical text (``parsed_pages``) and structured extracted facts, never the file bytes.
+"""
+import hashlib
 import os
 import uuid
-import shutil
-from datetime import datetime
-from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, UploadFile, File, HTTPException, Query, Path, Body
-from app.db.connection import db_connection
+from datetime import datetime, timezone
+from typing import Dict, Any, Optional
+from fastapi import APIRouter, UploadFile, File, HTTPException, Query, Body
 from app.core.config import settings
-from app.models.document import PatientDocument, ExtractedClinicalDocument, EditHistoryEntry
+from app.db.repos import core as repo
+from app.db.repos import documents as docrepo
 from app.services.document_parser import PdfClinicalDocumentParser, DocxClinicalDocumentParser, TextClinicalDocumentParser
 from app.services.document_extractor import ClinicalDocumentExtractor
 from app.services.audit import AuditLogService
@@ -14,200 +19,98 @@ from app.services.document_evaluation import DocumentPriorAuthEvaluationService
 
 router = APIRouter(tags=["documents"])
 
-# Ensure uploads directory exists
-UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "uploads")
-os.makedirs(UPLOAD_DIR, exist_ok=True)
+MAGIC = {"pdf": b"%PDF", "docx": b"PK"}  # basic content sniffing; text has no magic
+
 
 def sanitize_filename(filename: str) -> str:
     """Sanitizes filename to prevent directory traversal and strip unsafe characters."""
-    filename = os.path.basename(filename)
+    filename = os.path.basename(filename or "")
     return "".join(c for c in filename if c.isalnum() or c in "._-").strip()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parser_for(file_type: str):
+    return {"pdf": PdfClinicalDocumentParser, "docx": DocxClinicalDocumentParser}.get(file_type, TextClinicalDocumentParser)()
+
 
 @router.post("/api/documents/upload", response_model=Dict[str, Any])
 def upload_document(file: UploadFile = File(...)):
-    """Uploads a clinical patient document (PDF, DOCX, TXT) and validates format constraints."""
-    db = db_connection.get_db()
-    
-    # 1. Validate file format and size
+    """Validates and parses an uploaded clinical document (PDF, DOCX, TXT) in memory. The file is not stored."""
     filename = sanitize_filename(file.filename)
     ext = filename.split(".")[-1].lower() if "." in filename else ""
-    
-    allowed_types = settings.allowed_document_types.split(",")
-    if ext not in allowed_types:
+    if ext not in settings.allowed_document_types.split(","):
         raise HTTPException(status_code=400, detail=f"File extension '.{ext}' is not supported.")
-        
-    # Check mime type
-    mime_type = file.content_type
-    valid_mimes = {
-        "pdf": ["application/pdf"],
-        "docx": ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream"],
-        "txt": ["text/plain"]
-    }
-    if ext in valid_mimes and mime_type not in valid_mimes[ext]:
-        # Log warning but allow if extension matches to prevent client browser mime mismatches
-        pass
-        
-    # Validate size limit
-    file.file.seek(0, 2)
-    size_bytes = file.file.tell()
-    file.file.seek(0)
-    
-    if size_bytes == 0:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-        
+
     max_bytes = settings.max_upload_mb * 1024 * 1024
-    if size_bytes > max_bytes:
+    content = file.file.read(max_bytes + 1)
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(content) > max_bytes:
         raise HTTPException(status_code=400, detail=f"File size exceeds maximum threshold of {settings.max_upload_mb} MB.")
-        
-    # 2. Store file safely in uploads folder
+    if ext in MAGIC and not content.startswith(MAGIC[ext]):
+        raise HTTPException(status_code=400, detail=f"File content does not look like a valid .{ext} document.")
+
     doc_id = f"DOC-{str(uuid.uuid4())[:8].upper()}"
-    stored_name = f"{doc_id}_{filename}"
-    file_path = os.path.join(UPLOAD_DIR, stored_name)
-    
-    try:
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to write file to disk: {str(e)}")
-        
-    # 3. Save metadata record in MongoDB (excluding local filesystem paths)
-    doc_metadata = {
-        "document_id": doc_id,
-        "authorization_id": None,
-        "patient_id": None,
-        "filename": filename,
-        "file_type": ext,
-        "mime_type": mime_type,
-        "upload_status": "UPLOADED",
-        "extraction_status": "PENDING",
-        "page_count": 0,
-        "created_at": datetime.utcnow().isoformat(),
-        "source_type": "UPLOADED_DOCUMENT",
-        "stored_filename": stored_name
-    }
-    db["patient_documents"].insert_one(doc_metadata)
-    
-    # Audit log (use "SYSTEM" as auth ID since request isn't created yet)
-    AuditLogService.log_event(
-        authorization_id="SYSTEM",
-        event_type="DOCUMENT_UPLOADED",
-        actor_id="system",
-        actor_type="SYSTEM",
-        metadata={"document_id": doc_id, "filename": filename}
-    )
-    
-    del doc_metadata["_id"]
-    del doc_metadata["stored_filename"]
-    return doc_metadata
+    parsed = _parser_for(ext).parse(content, doc_id)  # in memory
+    sha = hashlib.sha256(content).hexdigest()
+    del content  # nothing is written to disk or to the database
+
+    meta = docrepo.create_document(
+        {"document_id": doc_id, "filename": filename, "file_type": ext, "mime_type": file.content_type},
+        parsed_pages=parsed["pages"], warnings=parsed.get("warnings", []), parser=parsed.get("parser", ""), sha256=sha)
+    AuditLogService.log_event(authorization_id="SYSTEM", event_type="DOCUMENT_UPLOADED", actor_id="system", actor_type="SYSTEM",
+                              metadata={"document_id": doc_id, "filename": filename, "pages": meta["page_count"]})
+    return meta
+
 
 @router.get("/api/documents/{document_id}", response_model=Dict[str, Any])
 def get_document_metadata(document_id: str):
     """Retrieves patient document upload metadata."""
-    db = db_connection.get_db()
-    doc = db["patient_documents"].find_one({"document_id": document_id})
+    doc = docrepo.get_document(document_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Document record not found.")
-        
-    doc["_id"] = str(doc["_id"])
-    doc.pop("stored_filename", None)
     return doc
 
-def clean_db_objects(val: Any) -> Any:
-    if isinstance(val, dict):
-        return {k: clean_db_objects(v) for k, v in val.items()}
-    elif isinstance(val, list):
-        return [clean_db_objects(x) for x in val]
-    elif type(val).__name__ == "ObjectId":
-        return str(val)
-    return val
 
 @router.post("/api/documents/{document_id}/extract", response_model=Dict[str, Any])
 def extract_document_facts(document_id: str):
-    """Triggers parsing and LLM structured extraction service for an uploaded document."""
-    db = db_connection.get_db()
-    
-    doc = db["patient_documents"].find_one({"document_id": document_id})
+    """Runs structured LLM extraction over the text parsed at upload time."""
+    doc = docrepo.get_document(document_id, with_pages=True)
     if not doc:
         raise HTTPException(status_code=404, detail="Document record not found.")
-        
-    file_path = os.path.join(UPLOAD_DIR, doc["stored_filename"])
-    if not os.path.exists(file_path):
-        raise HTTPException(status_code=404, detail="Physical document file missing from server storage.")
-        
-    # 1. Parse document text page-by-page
-    file_type = doc["file_type"]
-    if file_type == "pdf":
-        parser = PdfClinicalDocumentParser()
-    elif file_type == "docx":
-        parser = DocxClinicalDocumentParser()
-    else:
-        parser = TextClinicalDocumentParser()
-        
-    parsed_res = parser.parse(file_path, document_id)
-    page_count = len(parsed_res["pages"])
-    
-    # Update parsed pages and counts
-    db["patient_documents"].update_one(
-        {"document_id": document_id},
-        {
-            "$set": {
-                "upload_status": "PARSED",
-                "page_count": page_count,
-                "warnings": parsed_res.get("warnings", [])
-            }
-        }
-    )
-    
-    # Audit log
-    AuditLogService.log_event(
-        authorization_id="SYSTEM",
-        event_type="DOCUMENT_PARSED",
-        actor_id="system",
-        actor_type="SYSTEM",
-        metadata={"document_id": document_id, "pages": page_count, "parser": parsed_res["parser"]}
-    )
-    
-    # 2. Extract facts via ClinicalDocumentExtractor
+    pages = doc.get("parsed_pages") or []
+    if not pages:
+        raise HTTPException(status_code=422, detail="No text could be parsed from this document (it may be scanned or unreadable).")
+    parsed_res = {"document_id": document_id, "pages": pages, "full_text": "\n\n".join(p.get("text", "") for p in pages),
+                  "parser": doc.get("parser") or "", "ocr_used": False, "warnings": doc.get("warnings", [])}
+
+    docrepo.update_document(document_id, upload_status="PARSED", page_count=len(pages))
+    AuditLogService.log_event(authorization_id="SYSTEM", event_type="DOCUMENT_PARSED", actor_id="system", actor_type="SYSTEM",
+                              metadata={"document_id": document_id, "pages": len(pages), "parser": parsed_res["parser"]})
     try:
         extracted_doc = ClinicalDocumentExtractor.extract_document(parsed_res)
     except Exception as e:
-        db["patient_documents"].update_one(
-            {"document_id": document_id},
-            {"$set": {"upload_status": "EXTRACTION_FAILED"}}
-        )
+        docrepo.update_document(document_id, upload_status="EXTRACTION_FAILED")
         raise HTTPException(status_code=522, detail=f"LLM Clinical Extraction execution failed: {str(e)}")
-        
-    # Store draft extraction in document_extractions collection
-    db["document_extractions"].delete_many({"document_id": document_id})
-    extracted_dict = extracted_doc.model_dump()
-    db["document_extractions"].insert_one(extracted_dict)
-    
-    # Update status in metadata
-    db["patient_documents"].update_one(
-        {"document_id": document_id},
-        {"$set": {"upload_status": "REVIEW_REQUIRED", "extraction_status": "COMPLETED"}}
-    )
-    
-    # Audit log
-    AuditLogService.log_event(
-        authorization_id="SYSTEM",
-        event_type="DOCUMENT_EXTRACTION_CREATED",
-        actor_id="system",
-        actor_type="SYSTEM",
-        metadata={"document_id": document_id}
-    )
-    
-    return clean_db_objects(extracted_dict)
+
+    extracted = docrepo.save_extraction(document_id, extracted_doc.model_dump(), replace=True)
+    docrepo.update_document(document_id, upload_status="REVIEW_REQUIRED", extraction_status="COMPLETED")
+    AuditLogService.log_event(authorization_id="SYSTEM", event_type="DOCUMENT_EXTRACTION_CREATED", actor_id="system", actor_type="SYSTEM",
+                              metadata={"document_id": document_id})
+    return extracted
+
 
 @router.get("/api/documents/{document_id}/extraction", response_model=Dict[str, Any])
 def get_document_extraction(document_id: str):
     """Retrieves the draft clinical extraction facts for editing."""
-    db = db_connection.get_db()
-    extraction = db["document_extractions"].find_one({"document_id": document_id})
+    extraction = docrepo.get_extraction(document_id)
     if not extraction:
         raise HTTPException(status_code=404, detail="Document extraction draft not found.")
-        
-    return clean_db_objects(extraction)
+    return extraction
+
 
 @router.patch("/api/documents/{document_id}/extraction", response_model=Dict[str, Any])
 def edit_document_extraction(
@@ -216,83 +119,48 @@ def edit_document_extraction(
     reviewer_id: str = Query("demo_reviewer", description="ID of reviewing nurse or specialist")
 ):
     """Allows a reviewer to edit, add, or remove clinical facts, saving edit histories."""
-    db = db_connection.get_db()
-    
-    current = db["document_extractions"].find_one({"document_id": document_id})
+    current = docrepo.get_extraction(document_id)
     if not current:
         raise HTTPException(status_code=404, detail="Document extraction record not found.")
-        
-    # Build edit logs
-    edit_logs = current.get("edit_history", [])
-    new_version = current.get("version", 1) + 1
-    
+    if current.get("status") == "CONFIRMED":
+        raise HTTPException(status_code=409, detail="Extraction is confirmed and locked.")
+
+    protected = {"_id", "document_id", "version", "edit_history", "status"}
+    edit_logs = list(current.get("edit_history", []))
+    new_version = int(current.get("version", 1)) + 1
     for field_k, new_val in update_data.items():
-        if field_k in ["_id", "document_id", "version", "edit_history"]:
+        if field_k in protected:
             continue
         orig_val = current.get(field_k)
         if orig_val != new_val:
-            edit_logs.append({
-                "original_value": orig_val,
-                "new_value": new_val,
-                "reviewer_id": reviewer_id,
-                "timestamp": datetime.utcnow().isoformat(),
-                "edit_reason": "Manual reviewer corrections during confirmation"
-            })
-            
-    # Update draft payload
-    update_fields = {k: v for k, v in update_data.items() if k not in ["_id", "document_id", "version", "edit_history"]}
-    update_fields["version"] = new_version
-    update_fields["edit_history"] = edit_logs
-    
-    db["document_extractions"].update_one(
-        {"document_id": document_id},
-        {"$set": update_fields}
-    )
-    
-    # Audit log
-    AuditLogService.log_event(
-        authorization_id="SYSTEM",
-        event_type="DOCUMENT_EXTRACTION_EDITED",
-        actor_id=reviewer_id,
-        actor_type="REVIEWER",
-        metadata={"document_id": document_id, "new_version": new_version}
-    )
-    
-    updated_doc = db["document_extractions"].find_one({"document_id": document_id})
-    return clean_db_objects(updated_doc)
+            edit_logs.append({"original_value": orig_val, "new_value": new_val, "reviewer_id": reviewer_id, "timestamp": _now(),
+                              "edit_reason": "Manual reviewer corrections during confirmation"})
+    fields = {k: v for k, v in update_data.items() if k not in protected}
+    fields.update({"version": new_version, "edit_history": edit_logs})
+    updated = docrepo.save_extraction(document_id, fields)
+    AuditLogService.log_event(authorization_id="SYSTEM", event_type="DOCUMENT_EXTRACTION_EDITED", actor_id=reviewer_id, actor_type="REVIEWER",
+                              metadata={"document_id": document_id, "new_version": new_version})
+    return updated
+
 
 @router.post("/api/documents/{document_id}/confirm", response_model=Dict[str, Any])
-def confirm_document_extraction(
-    document_id: str,
-    reviewer_id: str = Query("demo_reviewer")
-):
+def confirm_document_extraction(document_id: str, reviewer_id: str = Query("demo_reviewer")):
     """Confirms the extracted patient clinical evidence facts, locking modifications."""
-    db = db_connection.get_db()
-    
-    extraction = db["document_extractions"].find_one({"document_id": document_id})
-    if not extraction:
+    if not docrepo.get_extraction(document_id):
         raise HTTPException(status_code=404, detail="Document extraction draft not found.")
-        
-    # Update status to confirmed
-    db["document_extractions"].update_one(
-        {"document_id": document_id},
-        {"$set": {"status": "CONFIRMED"}}
-    )
-    db["patient_documents"].update_one(
-        {"document_id": document_id},
-        {"$set": {"upload_status": "CONFIRMED"}}
-    )
-    
-    # Audit log
-    AuditLogService.log_event(
-        authorization_id="SYSTEM",
-        event_type="DOCUMENT_EXTRACTION_CONFIRMED",
-        actor_id=reviewer_id,
-        actor_type="REVIEWER",
-        metadata={"document_id": document_id}
-    )
-    
+    docrepo.save_extraction(document_id, {"status": "CONFIRMED"})
+    docrepo.update_document(document_id, upload_status="CONFIRMED")
+    AuditLogService.log_event(authorization_id="SYSTEM", event_type="DOCUMENT_EXTRACTION_CONFIRMED", actor_id=reviewer_id, actor_type="REVIEWER",
+                              metadata={"document_id": document_id})
     return {"status": "success", "document_id": document_id, "extraction_status": "CONFIRMED"}
+
+
+def _patient_from_extraction(patient: Dict[str, Any]) -> Dict[str, Any]:
+    name = (patient.get("name") or "").strip()
+    parts = name.split()
+    return {"first_name": parts[0] if parts else "Unknown", "last_name": parts[-1] if len(parts) > 1 else "",
+            "dob": patient.get("dob"), "gender": patient.get("gender") or "unknown"}
+
 
 @router.post("/api/prior-auth/from-document", response_model=Dict[str, Any])
 def create_prior_auth_from_document(
@@ -302,146 +170,62 @@ def create_prior_auth_from_document(
     dos_override: Optional[str] = Query(None),
     reviewer_id: str = Query("demo_reviewer")
 ):
-    """Generates a PatientPriorAuthRequest request record from confirmed document facts."""
-    db = db_connection.get_db()
-    
-    doc = db["patient_documents"].find_one({"document_id": document_id})
+    """Generates a prior authorization request from confirmed document facts."""
+    doc = docrepo.get_document(document_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Document record not found.")
-        
-    extraction = db["document_extractions"].find_one({"document_id": document_id})
+    extraction = docrepo.get_extraction(document_id)
     if not extraction:
         raise HTTPException(status_code=404, detail="Document extraction draft not found.")
-        
-    # Enforce confirmation before prior auth generation
     if extraction.get("status") != "CONFIRMED":
         raise HTTPException(status_code=400, detail="Cannot run prior authorization. Reviewer must confirm extracted facts first.")
-        
-    # Extract HCPCS/CPT and check for overrides
+
     req_service = extraction.get("requested_service", {})
     hcpcs = hcpcs_override or req_service.get("code")
-    
-    # Extract geography and check overrides
-    geography = extraction.get("geography", {})
-    state = state_override or geography.get("state")
-    
-    # Extract Date of Service
-    dos = dos_override or req_service.get("date_of_service")
-    if not dos:
-        # Fallback to current request date
-        dos = datetime.utcnow().strftime("%Y-%m-%d")
-        
-    # Require routing keys
+    state = state_override or extraction.get("geography", {}).get("state")
+    dos = dos_override or req_service.get("date_of_service") or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     if not hcpcs or not state:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Missing mandatory policy routing fields: hcpcs={hcpcs}, state={state}. Prompts manual input."
-        )
-        
-    # Resolve Patient
-    patient = extraction.get("patient", {})
+        raise HTTPException(status_code=400, detail=f"Missing mandatory policy routing fields: hcpcs={hcpcs}, state={state}. Prompts manual input.")
+
     patient_id = doc.get("patient_id")
     if not patient_id:
         patient_id = f"PT_DOC_{str(uuid.uuid4())[:6].upper()}"
-        db["patients"].insert_one({
-            "patient_id": patient_id,
-            "first_name": patient.get("name", "Unknown").split(" ")[0],
-            "last_name": patient.get("name", "Unknown").split(" ")[-1] if " " in patient.get("name", "") else "",
-            "dob": patient.get("dob") or "1970-01-01",
-            "gender": patient.get("gender") or "unknown",
-            "insurance_plan": "Medicare Advantage",
-            "member_id": f"MBR_{patient_id}"
-        })
-        db["patient_documents"].update_one(
-            {"document_id": document_id},
-            {"$set": {"patient_id": patient_id}}
-        )
-        
-    # Create request
+        repo.upsert_patient({"patient_id": patient_id, **_patient_from_extraction(extraction.get("patient", {})),
+                             "insurance_plan": "Medicare Advantage", "member_id": f"MBR_{patient_id}", "source": "uploaded_document"})
+        docrepo.update_document(document_id, patient_id=patient_id)
+
     request_id = f"AUTH-DOC-{str(uuid.uuid4())[:6].upper()}"
-    
-    # Get diagnoses codes list
-    diag_codes = []
-    for d in extraction.get("diagnoses", []):
-        if d.get("code"):
-            diag_codes.append({
-                "source_value": d["code"],
-                "canonical_value": d["code"].replace(".", ""),
-                "display_value": d["code"]
-            })
-            
-    if not diag_codes:
-        diag_codes = [{"source_value": "M17.11", "canonical_value": "M1711", "display_value": "M17.11"}]
-        
-    auth_request = {
-        "request_id": request_id,
-        "patient_id": patient_id,
-        "provider_id": extraction.get("provider", {}).get("npi") or "PROV_MOCK",
-        "requested_procedure_code": {
-            "source_value": hcpcs,
-            "canonical_value": hcpcs,
-            "display_value": hcpcs
-        },
-        "diagnosis_code": diag_codes[0] if len(diag_codes) == 1 else diag_codes,
-        "request_date": dos,
-        "clinical_indication": extraction.get("clinical_indication") or "",
-        "provider_justification": extraction.get("provider_justification") or "",
-        "state_code": state,
-        "source": f"uploaded_document_{document_id}"
-    }
-    
-    db["authorization_requests"].insert_one(auth_request)
-    
-    # Update document link
-    db["patient_documents"].update_one(
-        {"document_id": document_id},
-        {"$set": {"authorization_id": request_id}}
-    )
-    
-    # Audit log
-    AuditLogService.log_event(
-        authorization_id=request_id,
-        event_type="DOCUMENT_ATTACHED_TO_AUTHORIZATION",
-        actor_id=reviewer_id,
-        actor_type="REVIEWER",
-        metadata={"document_id": document_id}
-    )
-    
-    auth_request["_id"] = str(auth_request["_id"])
-    return auth_request
+    # Diagnoses come only from the document. Nothing is invented when none were extracted.
+    diag_codes = [d["code"] for d in extraction.get("diagnoses", []) if d.get("code")]
+    npi = (extraction.get("provider", {}) or {}).get("npi")
+    provider_id = npi if npi and repo.get_provider(npi) else None
+    try:
+        req = repo.create_request({
+            "authorization_id": request_id, "patient_id": patient_id, "provider_id": provider_id, "requested_service": {"code": hcpcs},
+            "diagnosis_codes": diag_codes, "request_date": dos, "clinical_indication": extraction.get("clinical_indication") or "",
+            "provider_justification": extraction.get("provider_justification") or "", "state_code": state,
+            "source": f"uploaded_document_{document_id}"})
+    except (repo.NotFound, ValueError) as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    docrepo.update_document(document_id, authorization_id=request_id)
+    AuditLogService.log_event(authorization_id=request_id, event_type="DOCUMENT_ATTACHED_TO_AUTHORIZATION", actor_id=reviewer_id,
+                              actor_type="REVIEWER", metadata={"document_id": document_id})
+    return req
+
 
 @router.post("/api/prior-auth/{authorization_id}/documents", response_model=Dict[str, Any])
-def attach_document_to_authorization(
-    authorization_id: str,
-    document_id: str = Query(...),
-    reviewer_id: str = Query("demo_reviewer")
-):
+def attach_document_to_authorization(authorization_id: str, document_id: str = Query(...), reviewer_id: str = Query("demo_reviewer")):
     """Attaches an uploaded document to an existing prior authorization case."""
-    db = db_connection.get_db()
-    
-    req = db["authorization_requests"].find_one({"request_id": authorization_id})
+    req = repo.get_request(authorization_id)
     if not req:
         raise HTTPException(status_code=404, detail="Authorization request not found.")
-        
-    doc = db["patient_documents"].find_one({"document_id": document_id})
-    if not doc:
+    if not docrepo.get_document(document_id):
         raise HTTPException(status_code=404, detail="Document record not found.")
-        
-    db["patient_documents"].update_one(
-        {"document_id": document_id},
-        {"$set": {"authorization_id": authorization_id, "patient_id": req["patient_id"]}}
-    )
-    
-    # Audit log
-    AuditLogService.log_event(
-        authorization_id=authorization_id,
-        event_type="DOCUMENT_ATTACHED_TO_AUTHORIZATION",
-        actor_id=reviewer_id,
-        actor_type="REVIEWER",
-        metadata={"document_id": document_id}
-    )
-    
+    docrepo.update_document(document_id, authorization_id=authorization_id, patient_id=req["patient_id"])
+    AuditLogService.log_event(authorization_id=authorization_id, event_type="DOCUMENT_ATTACHED_TO_AUTHORIZATION", actor_id=reviewer_id,
+                              actor_type="REVIEWER", metadata={"document_id": document_id})
     return {"status": "success", "authorization_id": authorization_id, "document_id": document_id}
+
 
 @router.post("/api/documents/{document_id}/evaluate", response_model=Dict[str, Any])
 def evaluate_document_endpoint(
@@ -451,15 +235,11 @@ def evaluate_document_endpoint(
     dos_override: Optional[str] = Query(None),
     reviewer_id: str = Query("demo_reviewer")
 ):
-    """Triggers the full orchestration service for a confirmed document, returning evaluations and decisions."""
+    """Runs the full orchestration for a confirmed document, returning evaluations and decisions."""
     try:
         return DocumentPriorAuthEvaluationService.evaluate_document(
-            document_id=document_id,
-            hcpcs_override=hcpcs_override,
-            state_override=state_override,
-            dos_override=dos_override,
-            reviewer_id=reviewer_id
-        )
+            document_id=document_id, hcpcs_override=hcpcs_override, state_override=state_override,
+            dos_override=dos_override, reviewer_id=reviewer_id)
     except HTTPException:
         raise
     except Exception as e:

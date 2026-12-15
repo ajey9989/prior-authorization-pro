@@ -1,24 +1,15 @@
 """Catalog / analytics / notification endpoint tests.
 
 Patients, providers, analytics, notifications run against the real Neon database inside a rolled-back
-transaction (see conftest.neon). The CMS policy corpus still lives in MongoDB, so /api/policies uses mongomock.
+transaction (see conftest.neon). The CMS policy corpus (/api/policies) is read from the Neon reference table.
 """
-import mongomock
 import pytest
 from fastapi.testclient import TestClient
 
-from app.db.connection import db_connection
 from app.main import app
 
 client = TestClient(app)
 
-
-@pytest.fixture
-def mdb(monkeypatch):
-    database = mongomock.MongoClient()["catalog_test"]
-    monkeypatch.setattr(db_connection, "db", database)
-    monkeypatch.setattr(db_connection, "client", object())
-    return database
 
 
 from datetime import datetime, timezone
@@ -99,8 +90,8 @@ def test_providers_search_and_management(neon):
     assert client.post("/api/providers", json={"provider_id": "PR2", "last_name": "Curie", "npi": "1234567890"}).status_code == 201
 
 
-def test_policy_search_and_hcpcs_filter(mdb):
-    seed_policies(mdb)
+def test_policy_search_and_hcpcs_filter(ref):
+    seed_policies(ref)
     assert client.get("/api/policies", params={"q": "oxygen"}).json()["items"][0]["doc_type"] == "NCD"
     hit = client.get("/api/policies", params={"hcpcs": "e0601"}).json()["items"]
     assert [i["id"] for i in hit] == ["L33942"]

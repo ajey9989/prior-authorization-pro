@@ -1,7 +1,7 @@
 """Catalog, analytics and notification endpoints used by the web console.
 
 Patients, providers, analytics and notifications are served from Neon PostgreSQL.
-Only the CMS policy corpus (/api/policies) still reads MongoDB.
+The CMS policy corpus (/api/policies) is read from Neon `ref_documents`.
 """
 import re
 from collections import Counter, defaultdict
@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app.db.connection import db_connection  # CMS policy corpus only (still MongoDB)
+from app.db.ref import get_ref_db
 from app.db.repos import core as repo
 
 router = APIRouter(prefix="/api", tags=["Catalog & Analytics"])
@@ -139,7 +139,7 @@ def search_policies(
     hcpcs: Optional[str] = Query(None, description="Filter LCDs/Articles/NCDs that list this HCPCS code"),
     limit: int = Query(30, ge=1, le=100),
 ):
-    db = db_connection.get_db()
+    db = get_ref_db()
     items: List[Dict[str, Any]] = []
     want = (doc_type or "").upper()
 

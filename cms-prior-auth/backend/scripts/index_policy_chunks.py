@@ -7,9 +7,10 @@ from typing import List, Dict, Any
 # Add backend directory to sys.path to resolve imports correctly
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from pymongo import UpdateOne
-from pymongo.errors import BulkWriteError
-from app.db.connection import db_connection
+import json
+from sqlalchemy import text
+from app.db.pg import session_scope
+from app.db.ref import get_ref_db
 from app.core.config import settings
 from app.services.embedding import get_embedding_provider, validate_provider
 from app.services.policy_chunker import (
@@ -21,60 +22,21 @@ from app.services.policy_chunker import (
 
 def run_indexing(full_rebuild: bool = False) -> Dict[str, Any]:
     start_time = time.time()
-    db = db_connection.get_db()
+    db = get_ref_db()  # CMS corpus (Neon ref_documents)
     provider = get_embedding_provider()
-    
+
     # Validate provider first to ensure we don't proceed with configuration errors
     print(f"Validating embedding provider '{settings.embedding_provider}'...")
     validation = validate_provider(provider)
     if validation["status"] == "INVALID":
         raise ValueError(f"Embedding provider validation failed: {validation['error']}")
     print(f"Provider validated successfully! Model: {validation['model']}, Dimensions: {validation['dimensions']}")
-    
-    # -------------------------------------------------------------
-    # 1. Clean / Rebuild Setup
-    # -------------------------------------------------------------
-    chunk_collection = db["policy_chunks"]
+
     if full_rebuild:
-        chunk_collection.delete_many({})
-        print("Collection 'policy_chunks' wiped completely (--full-rebuild).")
-        
-    # Programmatically attempt Vector Search index creation
-    index_status = "In Progress / Checked"
-    try:
-        from pymongo.operations import SearchIndexModel
-        # Check if index already exists
-        existing_indexes = list(chunk_collection.list_search_indexes())
-        has_vector_idx = any(idx.get("name") == "vector_index" for idx in existing_indexes)
-        
-        if not has_vector_idx:
-            model = SearchIndexModel(
-                definition={
-                    "fields": [
-                        {
-                            "type": "vector",
-                            "path": "embedding",
-                            "numDimensions": provider.get_dimensions(),
-                            "similarity": "cosine"
-                        },
-                        {"type": "filter", "path": "document_type"},
-                        {"type": "filter", "path": "document_id"},
-                        {"type": "filter", "path": "document_version"},
-                        {"type": "filter", "path": "status"},
-                        {"type": "filter", "path": "jurisdictions"}
-                    ]
-                },
-                name="vector_index",
-                type="vectorSearch"
-            )
-            chunk_collection.create_search_index(model=model)
-            print("Successfully requested creation of Atlas Vector Search index 'vector_index'.")
-            index_status = "Requested Programmatically"
-        else:
-            index_status = "Active/Already Exists"
-    except Exception as e:
-        index_status = f"Manual Setup Required (API reported: {str(e)})"
-        print(f"Skipped programmatic Search Index creation: {str(e)}. JSON definition saved in docs/vector_search_index.json.")
+        with session_scope() as sess:
+            sess.execute(text("DELETE FROM policy_chunks"))
+        print("Table 'policy_chunks' wiped completely (--full-rebuild).")
+    index_status = "pgvector exact search (no ANN index; fine below ~100k chunks)"
 
     # -------------------------------------------------------------
     # 2. Extract and Chunk Documents
@@ -319,23 +281,24 @@ def run_indexing(full_rebuild: bool = False) -> Dict[str, Any]:
             failures += len(batch)
             continue
             
-        # Bulk upsert the batch
-        bulk_ops = []
-        for chunk in batch:
-            bulk_ops.append(UpdateOne(
-                {"chunk_id": chunk["chunk_id"]},
-                {"$set": chunk},
-                upsert=True
-            ))
-            
+        # Upsert the batch into Neon (pgvector)
+        sql = text("""INSERT INTO policy_chunks (id, document_type, document_id, document_version, section, chunk_order, source_field, title, text, embedding, embedding_model)
+                      VALUES (gen_random_uuid(), :document_type, :document_id, :document_version, :section, :chunk_order, :source_field, :title, :text,
+                              CAST(:embedding AS vector), :embedding_model)
+                      ON CONFLICT (document_type, document_id, document_version, section, chunk_order)
+                      DO UPDATE SET text = EXCLUDED.text, title = EXCLUDED.title, embedding = EXCLUDED.embedding, embedding_model = EXCLUDED.embedding_model""")
+        rows = [{"document_type": c["document_type"], "document_id": c["document_id"], "document_version": str(c["document_version"]),
+                 "section": c["section"], "chunk_order": c["chunk_order"], "source_field": c["source_field"], "title": c.get("title"),
+                 "text": c["text"], "embedding": "[" + ",".join(repr(float(x)) for x in c["embedding"]) + "]", "embedding_model": settings.embedding_model}
+                for c in batch]
         try:
-            res = chunk_collection.bulk_write(bulk_ops, ordered=False)
-            chunks_inserted += res.upserted_count
-            chunks_updated += res.modified_count
-        except BulkWriteError as bwe:
-            print(f"Bulk write error: {str(bwe.details)}")
+            with session_scope() as sess:
+                sess.execute(sql, rows)
+            chunks_inserted += len(rows)
+        except Exception as e:
+            print(f"Upsert error: {type(e).__name__}: {e}")
             failures += len(batch)
-        
+
         progress = min(i + batch_size, total_chunks)
         print(f"Progress: {progress}/{total_chunks} chunks embedded and upserted.")
 
@@ -370,7 +333,7 @@ def generate_indexing_report(data: Dict[str, Any], output_path: str) -> None:
         "",
         f"- **Embedding Model**: `{data['embedding_model']}`",
         f"- **Vector Dimensions**: `{data['dimensions']}`",
-        f"- **Atlas Search Index Status**: `{data['vector_search_index_status']}`",
+        f"- **Vector index**: `{data['vector_search_index_status']}`",
         "",
         "### Document Processing Metrics",
         f"- **NCD Documents Indexed**: {data['ncd_docs']}",
@@ -391,8 +354,8 @@ def generate_indexing_report(data: Dict[str, Any], output_path: str) -> None:
         f.write("\n".join(report_lines))
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Ingest, clean, chunk, embed, and index CMS narrative texts into MongoDB Atlas.")
-    parser.add_argument("--full-rebuild", action="store_true", help="Wipe policy_chunks collection and perform a complete rebuild.")
+    parser = argparse.ArgumentParser(description="Ingest, clean, chunk, embed, and index CMS narrative texts into Neon PostgreSQL (pgvector).")
+    parser.add_argument("--full-rebuild", action="store_true", help="Wipe the policy_chunks table and perform a complete rebuild.")
     args = parser.parse_args()
     
     run_indexing(full_rebuild=args.full_rebuild)

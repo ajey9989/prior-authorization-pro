@@ -2,7 +2,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 from fastapi import HTTPException
-from app.db.connection import db_connection
+from app.db.repos import core as repo
+from app.db.repos import documents as docrepo
 from app.services.prior_auth_intake import PriorAuthorizationIntakeService
 from app.services.prior_auth_evaluation import PriorAuthorizationEvaluationService
 from app.services.decision_engine import PriorAuthorizationDecisionService
@@ -10,14 +11,7 @@ from app.services.explanation import DecisionExplanationService
 from app.services.document_mapper import DocumentEvidenceMapper
 from app.services.audit import AuditLogService
 
-def clean_db_objects(val: Any) -> Any:
-    if isinstance(val, dict):
-        return {k: clean_db_objects(v) for k, v in val.items()}
-    elif isinstance(val, list):
-        return [clean_db_objects(x) for x in val]
-    elif type(val).__name__ == "ObjectId":
-        return str(val)
-    return val
+from app.db.repos.core import jsonable as clean_db_objects  # JSON-safe output (no database object types)
 
 class DocumentPriorAuthEvaluationService:
     @classmethod
@@ -30,16 +24,12 @@ class DocumentPriorAuthEvaluationService:
         reviewer_id: str = ""
     ) -> Dict[str, Any]:
         """Orchestrates the entire confirmed document to prior authorization decision flow."""
-        db = db_connection.get_db()
-        
         # 1. Load document metadata & extraction
-        doc = db["patient_documents"].find_one({"document_id": document_id})
+        doc = docrepo.get_document(document_id)
         if not doc:
             raise HTTPException(status_code=404, detail="Document record not found.")
-        if "_id" in doc:
-            doc["_id"] = str(doc["_id"])
-            
-        extraction = db["document_extractions"].find_one({"document_id": document_id})
+
+        extraction = docrepo.get_extraction(document_id)
         if not extraction:
             raise HTTPException(status_code=404, detail="Document extraction draft not found.")
             
@@ -69,63 +59,35 @@ class DocumentPriorAuthEvaluationService:
         patient_info = extraction.get("patient", {})
         if not patient_id:
             patient_id = f"PT_DOC_{str(uuid.uuid4())[:6].upper()}"
-            db["patients"].insert_one({
+            name_parts = (patient_info.get("name") or "").split()
+            repo.upsert_patient({
                 "patient_id": patient_id,
-                "first_name": patient_info.get("name", "Unknown").split(" ")[0],
-                "last_name": patient_info.get("name", "Unknown").split(" ")[-1] if " " in patient_info.get("name", "") else "",
-                "dob": patient_info.get("dob") or "1970-01-01",
+                "first_name": name_parts[0] if name_parts else "Unknown",
+                "last_name": name_parts[-1] if len(name_parts) > 1 else "",
+                "dob": patient_info.get("dob"),
                 "gender": patient_info.get("gender") or "unknown",
                 "insurance_plan": "Medicare Advantage",
-                "member_id": f"MBR_{patient_id}"
+                "member_id": f"MBR_{patient_id}",
+                "source": "uploaded_document",
             })
-            db["patient_documents"].update_one(
-                {"document_id": document_id},
-                {"$set": {"patient_id": patient_id}}
-            )
-            
-        # 5. Create or retrieve canonical PatientPriorAuthRequest
+            docrepo.update_document(document_id, patient_id=patient_id)
+
+        # 5. Create or retrieve canonical prior authorization request
         request_id = doc.get("authorization_id")
-        if not request_id:
-            request_id = f"AUTH-DOC-{str(uuid.uuid4())[:6].upper()}"
-            db["patient_documents"].update_one(
-                {"document_id": document_id},
-                {"$set": {"authorization_id": request_id}}
-            )
-            
-        # Construct diagnosis list
-        diag_codes = []
-        for code in mapped_data["diagnosis_codes"]:
-            diag_codes.append({
-                "source_value": code,
-                "canonical_value": code.replace(".", ""),
-                "display_value": code
+        if not request_id or not repo.get_request(request_id):
+            request_id = request_id or f"AUTH-DOC-{str(uuid.uuid4())[:6].upper()}"
+            prov = mapped_data["provider_id"]
+            repo.create_request({
+                "authorization_id": request_id, "patient_id": patient_id,
+                "provider_id": prov if prov and repo.get_provider(prov) else None,
+                "requested_service": {"code": mapped_data["requested_service"]["code"]},
+                "diagnosis_codes": list(mapped_data["diagnosis_codes"]), "request_date": mapped_data["request_date"],
+                "clinical_indication": mapped_data["clinical_indication"], "provider_justification": mapped_data["provider_justification"],
+                "state_code": mapped_data["state_code"], "source": mapped_data["source"],
             })
-            
-        auth_request_doc = {
-            "request_id": request_id,
-            "patient_id": patient_id,
-            "provider_id": mapped_data["provider_id"],
-            "requested_procedure_code": {
-                "source_value": mapped_data["requested_service"]["code"],
-                "canonical_value": mapped_data["requested_service"]["code"],
-                "display_value": mapped_data["requested_service"]["code"]
-            },
-            "diagnosis_code": diag_codes[0] if len(diag_codes) == 1 else diag_codes,
-            "request_date": mapped_data["request_date"],
-            "clinical_indication": mapped_data["clinical_indication"],
-            "provider_justification": mapped_data["provider_justification"],
-            "state_code": mapped_data["state_code"],
-            "source": mapped_data["source"],
-            "inserted_at": datetime.now(timezone.utc).isoformat()
-        }
-        
-        # Upsert auth request doc
-        db["authorization_requests"].update_one(
-            {"request_id": request_id},
-            {"$set": auth_request_doc},
-            upsert=True
-        )
-        
+            docrepo.update_document(document_id, authorization_id=request_id)
+        auth_request_doc = repo.get_request(request_id)
+
         # Log Document Attached audit event
         AuditLogService.log_event(
             authorization_id=request_id,
@@ -148,10 +110,7 @@ class DocumentPriorAuthEvaluationService:
                 pr["source_text"] = "Manually entered by reviewer"
                 pr["extraction_method"] = "MANUALLY_PROVIDED"
         
-        db["document_extractions"].update_one(
-            {"document_id": document_id},
-            {"$set": {"provenance_records": extraction.get("provenance_records", [])}}
-        )
+        docrepo.save_extraction(document_id, {"provenance_records": extraction.get("provenance_records", [])})
         
         # Log Evaluation Started audit event
         AuditLogService.log_event(
@@ -202,8 +161,7 @@ class DocumentPriorAuthEvaluationService:
                 "warnings": ["NO_POLICY_FOUND"],
                 "created_at": datetime.now(timezone.utc).isoformat()
             }
-            db["evaluations"].insert_one(eval_bundle)
-            eval_bundle["_id"] = str(eval_bundle["_id"])
+            repo.save_evaluation(eval_bundle)
             
             decision = {
                 "decision_id": f"DEC-NA-{str(uuid.uuid4())[:6].upper()}",
@@ -218,8 +176,7 @@ class DocumentPriorAuthEvaluationService:
                 "rule_version": "1.0.0",
                 "created_at": datetime.now(timezone.utc).isoformat()
             }
-            db["decisions"].insert_one(decision)
-            decision["_id"] = str(decision["_id"])
+            repo.save_decision(decision)
             
             explanation = {
                 "summary": "Policy unavailable for requested service.",

@@ -5,11 +5,11 @@ from typing import Dict, Any, List
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from app.db.connection import db_connection
+from app.db.ref import get_ref_db
 from app.services.policy_retrieval import PolicyRetrievalService
 
 def evaluate() -> None:
-    db = db_connection.get_db()
+    db = get_ref_db()
     
     # Define 10 diverse evaluation queries matching indexed fields
     cases = [

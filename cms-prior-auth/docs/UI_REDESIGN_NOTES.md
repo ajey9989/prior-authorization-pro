@@ -9,7 +9,7 @@ Audience: engineers and product owners picking up this repository.
 | Frontend | One 2,140-line `App.tsx` (kept for reference in `frontend/legacy/`), inline styles, `any` types, hard-coded `http://localhost:8000`, no routing, no tests. |
 | Working flows in the old UI | Request picker → route/retrieve → evaluate → decision-support; reviewer queue; reviewer action/override; document upload → extract → correct → confirm → evaluate; audit trail. **All of these are preserved** in the new console (see mapping below). |
 | Decision outcomes | Old UI styled a colour per disposition but had no outcome-specific views. The new console has a dedicated panel for each of APPROVE, DENY, PEND, NURSE_REVIEW and DECISION_SUPPORT_UNAVAILABLE. |
-| Backend | FastAPI + MongoDB (Atlas Vector Search) + OpenRouter. Unchanged architecture. |
+| Backend | FastAPI + Neon PostgreSQL (pgvector) + OpenRouter. The database was migrated from MongoDB, see `NEON_MIGRATION.md`. |
 
 ## 2. Old feature → new location
 
@@ -27,7 +27,7 @@ Audience: engineers and product owners picking up this repository.
 * `POST /api/prior-auth` previously accepted `state_code` but did **not persist it**; it is now stored (it drives LCD routing).
 * `scripts/audit_cms_datasets.py` and `scripts/ingest_cms_data.py` hard-coded the original developer's macOS paths and made the test suite un-importable on any other machine; they now resolve paths relative to the script.
 * CORS: added the Vite preview origin (`4173`).
-* Tests: `backend/tests/test_catalog.py` (9 tests, in-memory `mongomock`, no Atlas needed).
+* Tests: `backend/tests/test_catalog.py` (real Neon database inside rolled-back transactions).
 
 ## 4. Backend gaps (updated)
 
@@ -41,7 +41,7 @@ HCPCS lookup, attaching an uploaded document to a case, review comments, patient
 3. ICD-10 code search (no endpoint). Codes are format-validated only.
 4. PDF export is browser Print-to-PDF only.
 5. Clinical fact tables other than diagnoses and procedures (medications, vitals, labs, encounters, ...) have no Neon table yet.
-6. Uploaded-document metadata/extraction endpoints (`/api/documents`) still use MongoDB.
+6. Fact tables beyond diagnoses/procedures (medications, vitals, labs, encounters) are not in Neon yet.
 
 ## 5. Frontend architecture
 
