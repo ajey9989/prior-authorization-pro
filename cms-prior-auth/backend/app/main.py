@@ -79,3 +79,21 @@ from app.db.pg import DatabaseNotConfigured
 @app.exception_handler(DatabaseNotConfigured)
 async def _db_not_configured(_request, _exc):
     return JSONResponse(status_code=503, content={"detail": "Database is not configured (NEON_DATABASE_URL)."})
+
+
+if _os.environ.get("VERCEL"):
+    # Vercel's FastAPI runtime hands the app the *rewritten* path ("/api/index"), so vercel.json
+    # rewrites "/(.*)" -> "/api/index?__p=$1" and this wrapper restores the original path (the auth
+    # middleware and routing both match on it). Only active on Vercel, so tests/local runs keep the plain FastAPI app.
+    from urllib.parse import parse_qsl as _pq, quote as _quote, urlencode as _ue
+
+    _fastapi_app = app
+
+    async def app(scope, receive, send):  # noqa: F811
+        if scope["type"] == "http" and scope["path"].startswith("/api/index"):
+            pairs = _pq(scope.get("query_string", b"").decode(), keep_blank_values=True)
+            orig = next((v for k, v in pairs if k == "__p"), "")
+            rest = [(k, v) for k, v in pairs if k != "__p"]
+            path = "/" + orig.lstrip("/")
+            scope = dict(scope, path=path, raw_path=_quote(path).encode(), query_string=_ue(rest).encode())
+        await _fastapi_app(scope, receive, send)
