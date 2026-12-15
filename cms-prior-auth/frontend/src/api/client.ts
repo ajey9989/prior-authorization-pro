@@ -1,6 +1,6 @@
 /** Centralized HTTP client: base URL, timeouts, safe error normalisation. */
 
-export const API_BASE: string = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? 'http://localhost:8000';
+export const API_BASE: string = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? (import.meta.env.PROD ? '' : 'http://localhost:8000'); // prod: same-origin, proxied to the backend by vercel.json
 
 let authToken: string | null = null;
 let onUnauthorized: (() => void) | null = null;
