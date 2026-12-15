@@ -1,0 +1,79 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Manrope:wght@600;700;800&display=swap');
+
+:root {
+  /* Brand palette */
+  --navy-900: #081426;
+  --navy-800: #101f35;
+  --blue-600: #2864f0;
+  --cyan-400: #35c6e8;
+  --teal-400: #32b8a5;
+  --gray-500: #8b98aa;
+
+  /* Semantic */
+  --success: #20a779;
+  --warning: #e9a23b;
+  --danger: #dc5555;
+  --info: var(--blue-600);
+
+  /* Surfaces (light) */
+  --bg: #f7f9fc;
+  --surface: #ffffff;
+  --surface-2: #f0f4fa;
+  --surface-glass: rgba(255, 255, 255, 0.72);
+  --border: #e1e7f0;
+  --border-strong: #cbd5e3;
+  --text: #0c1a2e;
+  --text-2: #4a5a72;
+  --text-3: #6b7a90; /* >= 4.5:1 on white */
+  --accent: var(--blue-600);
+  --accent-soft: rgba(40, 100, 240, 0.09);
+  --sidebar-bg: var(--navy-900);
+  --sidebar-text: #aebbd0;
+  --sidebar-active: rgba(53, 198, 232, 0.14);
+
+  --success-soft: rgba(32, 167, 121, 0.12);
+  --warning-soft: rgba(233, 162, 59, 0.16);
+  --danger-soft: rgba(220, 85, 85, 0.12);
+  --neutral-soft: rgba(139, 152, 170, 0.16);
+
+  /* Disposition colours: colour is never the only cue (icon + label always shown) */
+  --d-approve: var(--success);
+  --d-deny: var(--danger);
+  --d-pend: var(--warning);
+  --d-nurse: #7a5af0;
+  --d-unavailable: var(--gray-500);
+
+  --shadow-sm: 0 1px 2px rgba(8, 20, 38, 0.06), 0 1px 3px rgba(8, 20, 38, 0.04);
+  --shadow-md: 0 6px 20px rgba(8, 20, 38, 0.08);
+  --shadow-lg: 0 18px 50px rgba(8, 20, 38, 0.18);
+  --radius-sm: 8px;
+  --radius: 14px;
+  --radius-lg: 20px;
+
+  --font-ui: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-head: 'Manrope', 'Inter', system-ui, sans-serif;
+
+  --sidebar-w: 256px;
+  --sidebar-w-collapsed: 72px;
+  --topbar-h: 64px;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --bg: #0a1424;
+  --surface: #101f35;
+  --surface-2: #162843;
+  --surface-glass: rgba(16, 31, 53, 0.72);
+  --border: #1f3452;
+  --border-strong: #2c4568;
+  --text: #eaf0fa;
+  --text-2: #b4c1d6;
+  --text-3: #93a3bb;
+  --accent: #5b8cff;
+  --accent-soft: rgba(91, 140, 255, 0.16);
+  --sidebar-bg: #060f1d;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 18px 50px rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}

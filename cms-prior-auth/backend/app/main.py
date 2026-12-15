@@ -1,0 +1,78 @@
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from app.db.connection import db_connection
+from app.api.policy import router as policy_router
+from app.api.policy_rag import router as policy_rag_router
+from app.api.prior_auth import router as prior_auth_router
+from app.api.evaluation import router as evaluation_router
+from app.api.decision import router as decision_router
+from app.api.review import router as review_router
+from app.api.documents import router as documents_router
+from app.api.catalog import router as catalog_router
+from app.api.workflow import router as workflow_router
+from app.core.auth import router as auth_router, auth_middleware
+
+app = FastAPI(
+    title="CMS Prior Authorization Decision-Support System",
+    description="A decision-support system to assist with U.S. CMS/Medicare prior-authorization workflows.",
+    version="0.1.0"
+)
+
+# Configure dev CORS
+origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:5174",
+    "http://localhost:5175",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+]
+# Deployed frontend origin(s), comma separated, e.g. CORS_ORIGINS=https://prior-auth.vercel.app
+import os as _os
+origins += [o.strip() for o in _os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+
+app.middleware("http")(auth_middleware)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(policy_router)
+app.include_router(policy_rag_router)
+app.include_router(prior_auth_router)
+app.include_router(evaluation_router)
+app.include_router(decision_router)
+app.include_router(review_router)
+app.include_router(documents_router)
+app.include_router(catalog_router)
+app.include_router(workflow_router)
+app.include_router(auth_router)
+
+@app.get("/health")
+def health_check():
+    return {
+        "status": "healthy",
+        "service": "cms-prior-auth-backend"
+    }
+
+@app.get("/health/db")
+def db_health_check():
+    """Neon PostgreSQL is primary. MongoDB is reported separately while the CMS corpus still lives there."""
+    from app.db import pg
+    out = pg.check_health()
+    mongo = db_connection.check_health()
+    out["mongodb_cms_corpus"] = {"status": mongo.get("status"), "database": mongo.get("database")}
+    return out
+
+
+from fastapi.responses import JSONResponse
+from app.db.pg import DatabaseNotConfigured
+
+
+@app.exception_handler(DatabaseNotConfigured)
+async def _db_not_configured(_request, _exc):
+    return JSONResponse(status_code=503, content={"detail": "Database is not configured (NEON_DATABASE_URL)."})
